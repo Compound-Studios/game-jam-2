@@ -21,6 +21,8 @@ const SPAWN := Vector2(Terrain.TILE * 0.5, -12.0)
 ## Share of the run's total value lost when the player dies (0.25 = a quarter). A voluntary
 ## return to the surface keeps everything.
 @export_range(0.0, 1.0, 0.01) var death_loss_fraction := 0.25
+## HP restored by one healing pickup (how often they spawn is Terrain.heal_chance).
+@export var heal_amount := 25.0
 
 @onready var terrain: Terrain = $Terrain
 @onready var drill: Drill = $Drill
@@ -54,8 +56,13 @@ func _ready() -> void:
 	DevMode.changed.connect(_sync_dev_view)
 	_spawn_timer = spawn_cooloff
 	# No chests at all until something is bought at the shop (#61, Tyge's PR #126 review).
-	if not ShopCatalog.all().any(Save.is_unlocked):
+	# A bought primary doesn't count: chests never offer primaries.
+	if not ShopCatalog.chest_items().any(Save.is_unlocked):
 		terrain.chest_chance = 0.0
+	# The primary chosen at the shop (#58); the drill keeps its default when none is.
+	var primary := Save.equipped_primary()
+	if primary != null:
+		drill.equip(primary)
 	drill.hp = drill.max_hp
 	drill.position = SPAWN
 	camera.position = drill.position
@@ -81,6 +88,8 @@ func _ready() -> void:
 	terrain.barrier_broken.connect(_on_barrier_broken)
 	var effects := BarrierEffects.new()
 	add_child(effects)
+	# Right after the terrain, so the hit flash draws over the wall but under the drill (#25).
+	move_child(effects, terrain.get_index() + 1)
 	effects.setup(camera, terrain)
 	terrain.barrier_hit.connect(func(_layer: int, fraction: float, at: Vector2) -> void: effects.on_hit(fraction, at))
 	terrain.barrier_broken.connect(func(_layer: int, payout: int, at: Vector2) -> void: effects.on_break(payout, at))
@@ -145,6 +154,7 @@ func _process(delta: float) -> void:
 	if not _ended and _gate.update(terrain.world_to_cell(drill.position).y):
 		_return_prompt.open()
 	elif not _ended and not get_tree().paused:
+		_check_heal()
 		_check_chest()
 #underground music start
 	if $Undergroundmusic.playing == false:
@@ -181,6 +191,18 @@ func _check_chest() -> void:
 	_chest_menu.open(_chest_offer.title(), labels)
 
 
+## Picks up a dug-out healing pickup the drill is touching. At full HP it is left in place for later.
+func _check_heal() -> void:
+	if drill.hp >= drill.max_hp:
+		return
+	var cell = terrain.heal_touching(drill.rect())
+	if cell == null:
+		return
+	terrain.take_heal(cell)
+	drill.heal(heal_amount)
+	Sfx.play(&"heal")
+
+
 func _on_chest_picked(index: int) -> void:
 	if _chest_offer != null:
 		_chest_offer.apply(drill, index)
@@ -189,14 +211,18 @@ func _on_chest_picked(index: int) -> void:
 
 
 func _try_spawn() -> void:
-	if DevMode.spawning_paused or enemy_defs.is_empty() or get_tree().get_nodes_in_group("enemies").size() >= max_enemies:
+	if DevMode.spawning_paused or get_tree().get_nodes_in_group("enemies").size() >= max_enemies:
+		return
+	# Skip empty slots in the inspector array (#32): a null def would crash the enemy.
+	var defs := enemy_defs.filter(func(d: EnemyDef) -> bool: return d != null)
+	if defs.is_empty():
 		return
 	# Underground, and never on the far side of an unbroken barrier.
 	var pos := terrain.find_spawn_position(drill.position, spawn_distance, min_spawn_distance)
 	if pos == Vector2.INF:
 		return
 	var enemy: Enemy = ENEMY_SCENE.instantiate()
-	enemy.setup(enemy_defs.pick_random(), terrain, drill)
+	enemy.setup(defs.pick_random(), terrain, drill)
 	enemy.position = pos
 	enemy.killed.connect(_on_enemy_killed)
 	add_child(enemy)

@@ -16,5 +16,6 @@ script = ExtResource("1")
 display_name = "Basic Gun"
 description = "Fires a projectile toward the cursor."
 scales_with_drill_stats = true
+unlock_cost = 0
 behavior = SubResource("Behavior")
 limiter = SubResource("Limiter")
